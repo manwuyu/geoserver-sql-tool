@@ -1,0 +1,63 @@
+export interface EnvironmentProfile {
+  id: string
+  name: string
+  baseUrl: string
+  username: string
+  workspace: string
+  store: string
+  featureType: string
+}
+
+export interface GeoServerResponse {
+  status: number
+  body: string
+}
+
+export interface JdbcVirtualTable {
+  name: string
+  sql: string
+  geometry?: string
+  parameter?: Array<{ name?: string; defaultValue?: string; regexp?: string }>
+  [key: string]: unknown
+}
+
+export interface GeoServerFeatureType {
+  featureType: {
+    name: string
+    nativeName?: string
+    srs?: string
+    metadata?: {
+      entry?: Array<{ '@key'?: string; virtualTable?: JdbcVirtualTable; [key: string]: unknown }>
+      [key: string]: unknown
+    }
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+export interface WorkflowSnapshot {
+  profile: EnvironmentProfile
+  featureTypeUrl: string
+  backupPaths: {
+    beforePath: string
+    afterPath: string
+    verifyPath: string
+  }
+  beforePath: string
+  original: GeoServerFeatureType
+  sql: string
+  virtualTable: JdbcVirtualTable
+}
+
+export interface GeoServerRequest {
+  method: 'GET' | 'PUT'
+  url: string
+  username: string
+  password: string
+  body?: string
+}
+
+export interface WorkflowPorts {
+  request(input: GeoServerRequest): Promise<GeoServerResponse>
+  writeBackup(fileName: string, value: unknown): Promise<string>
+}
