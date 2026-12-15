@@ -4,7 +4,7 @@ Windows 优先的 Tauri 2 桌面工具，用于备份 GeoServer Feature Type 完
 
 ## 开发与运行
 
-需要 Node.js 22、Rust stable、Windows C++ Build Tools（MSVC）和 WebView2。
+需要 Node.js 22、Rust 1.94+。Windows 还需要 C++ Build Tools（MSVC）和 WebView2；macOS 需要 Xcode Command Line Tools。
 
 ```powershell
 npm install
@@ -22,6 +22,22 @@ npm run tauri build -- --bundles nsis
 ```
 
 NSIS 安装程序生成在 `src-tauri/target/release/bundle/nsis/`；MSI 可用 `npm run tauri build -- --bundles msi` 生成。
+
+## macOS 本地构建
+
+在 Mac 解压源码后，安装 Node.js 22、Rust stable 和 Xcode Command Line Tools：
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup update stable
+npm install
+npm test
+npm run build
+npm run tauri build -- --bundles app,dmg
+```
+
+`.app` 与 `.dmg` 位于 `src-tauri/target/release/bundle/` 对应子目录。首次本地开发可用 `npm run tauri dev`。此构建不包含 Developer ID 签名和公证；若要分发给其他 Mac，需用开发者证书签名并完成 Apple notarization。macOS 原生构建必须在 Mac 上执行。
 
 ## 使用流程
 
