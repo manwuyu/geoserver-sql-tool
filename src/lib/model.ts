@@ -13,11 +13,25 @@ export interface GeoServerResponse {
   body: string
 }
 
+export interface JdbcGeometry {
+  name?: string
+  type?: string
+  srid?: number | string
+  [key: string]: unknown
+}
+
+export interface JdbcParameter {
+  name?: string
+  defaultValue?: string
+  regexp?: string
+  [key: string]: unknown
+}
+
 export interface JdbcVirtualTable {
   name: string
   sql: string
-  geometry?: string
-  parameter?: Array<{ name?: string; defaultValue?: string; regexp?: string }>
+  geometry?: string | JdbcGeometry | JdbcGeometry[]
+  parameter?: JdbcParameter | JdbcParameter[]
   [key: string]: unknown
 }
 

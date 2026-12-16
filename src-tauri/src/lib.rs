@@ -13,12 +13,14 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![geoserver::geoserver_request, open_backup_directory])
+    .invoke_handler(tauri::generate_handler![geoserver::geoserver_request, open_backup_directory,
+      credentials::save_environment_password, credentials::load_environment_password])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");
 }
 
 mod geoserver;
+mod credentials;
 
 #[tauri::command]
 fn open_backup_directory(app: tauri::AppHandle) -> Result<(), String> {

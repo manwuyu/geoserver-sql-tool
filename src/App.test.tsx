@@ -38,11 +38,28 @@ afterEach(cleanup)
 beforeEach(() => {
   localStorage.clear()
   vi.clearAllMocks()
+  mocks.invoke.mockResolvedValue(null)
   mocks.readFeatureType.mockResolvedValue(snapshot)
   mocks.updateFeatureType.mockResolvedValue({ verified: true, reconciledAfterUncertainPut: false, afterPath: 'C:/backups/a.after.json', verifyPath: 'C:/backups/a.verify.json', featureTypeUrl: snapshot.featureTypeUrl })
 })
 
 describe('GeoServer SQL workbench', () => {
+  it('saves an environment credential through the native encrypted store and restores it on restart', async () => {
+    const user = userEvent.setup()
+    const first = render(<App />)
+    expect(screen.getByLabelText('GeoServer 地址')).toHaveValue('http://192.168.1.244:8090/geoserver')
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'saved-local-password')
+    await user.click(screen.getByRole('button', { name: '保存环境' }))
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('save_environment_password', {
+      environmentId: 'test', baseUrl: defaultProfile.baseUrl, username: 'vortex', password: 'saved-local-password',
+    }))
+    expect(localStorage.getItem('geoserver-sql-tool:profiles:v1')).not.toContain('saved-local-password')
+    first.unmount()
+    mocks.invoke.mockImplementation(async (command: string) => command === 'load_environment_password' ? 'saved-local-password' : null)
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('GeoServer 密码')).toHaveValue('saved-local-password'))
+  })
+
   it('starts in the test environment with the password hidden', () => {
     render(<App />)
 
@@ -96,6 +113,23 @@ describe('GeoServer SQL workbench', () => {
     await screen.findByRole('button', { name: '打开备份目录' })
     await user.click(screen.getByRole('button', { name: '打开备份目录' }))
     expect(mocks.invoke).toHaveBeenCalledWith('open_backup_directory')
+  })
+
+  it('renders GeoServer object geometry and a single parameter after reading configuration', async () => {
+    const loaded = structuredClone(snapshot)
+    loaded.virtualTable = {
+      ...loaded.virtualTable,
+      geometry: { name: 'geom', type: 'Point', srid: 4490 },
+      parameter: { name: 'tenantId', defaultValue: 'test' },
+    } as unknown as WorkflowSnapshot['virtualTable']
+    mocks.readFeatureType.mockResolvedValue(loaded)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'mock-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+    expect(await screen.findByRole('textbox', { name: 'SQL 查询' })).toHaveValue(loaded.sql)
+    expect(screen.getAllByText(/geom/).length).toBeGreaterThan(0)
+    expect(screen.getByText('%tenantId%')).toBeInTheDocument()
   })
 
   it('clears the loaded snapshot when switching environments', async () => {

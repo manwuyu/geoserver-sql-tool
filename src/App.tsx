@@ -5,13 +5,13 @@ import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
 import EnvironmentPanel from './components/EnvironmentPanel'
 import SqlEditor from './components/SqlEditor'
 import VerificationPanel from './components/VerificationPanel'
-import { buildWfsUrl, defaultProfile } from './lib/config'
+import { buildWfsUrl, defaultProfile, validateProfile } from './lib/config'
 import {
   decryptEnvironmentBackup,
   encryptEnvironmentBackup,
   writeTextBackup,
 } from './lib/backup'
-import { replaceSql } from './lib/feature-type'
+import { replaceSql, virtualTableGeometryLabel } from './lib/feature-type'
 import { requestGeoServer } from './lib/http'
 import type { EnvironmentProfile, GeoServerResponse, WorkflowSnapshot } from './lib/model'
 import {
@@ -67,6 +67,40 @@ function App() {
 
   useEffect(() => saveProfiles(profiles), [profiles])
 
+  useEffect(() => {
+    let active = true
+    void invoke<string | null>('load_environment_password', {
+      environmentId: profile.id, baseUrl: profile.baseUrl, username: profile.username,
+    }).then((saved) => {
+      if (active && typeof saved === 'string') {
+        // 不覆盖用户在加载期间输入的密码，也不跨环境套用凭据。
+        setPasswords((current) => profile.id in current ? current : { ...current, [profile.id]: saved })
+      }
+    }).catch(() => { /* 未保存或当前平台不支持时，仍可手动输入并使用应用。 */ })
+    return () => { active = false }
+  }, [profile.id, profile.baseUrl, profile.username])
+
+  async function saveEnvironment() {
+    try {
+      validateProfile(profile)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '环境配置无效。')
+      return
+    }
+    setBusy(true)
+    try {
+      saveProfiles(profiles)
+      await invoke('save_environment_password', {
+        environmentId: profile.id, baseUrl: profile.baseUrl, username: profile.username, password,
+      })
+      setNotice(`环境“${profile.name}”已保存；密码已在 Windows 本机加密，下次打开会自动恢复。`)
+    } catch {
+      setNotice('环境参数已保留，但密码加密保存失败。请检查本机数据目录权限；当前平台需支持 Windows DPAPI。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const parameterError = useMemo(() => {
     if (!snapshot || !sql.trim()) return sql.trim() ? '' : 'SQL 不能为空。'
     try {
@@ -79,6 +113,13 @@ function App() {
 
   function updateProfile(updated: EnvironmentProfile) {
     setProfiles((current) => current.map((item) => item.id === updated.id ? updated : item))
+    if (updated.baseUrl !== profile.baseUrl || updated.username !== profile.username) {
+      setPasswords((current) => {
+        const remaining = { ...current }
+        delete remaining[updated.id]
+        return remaining
+      })
+    }
     if (snapshot && updated.id === profile.id && (
       updated.baseUrl !== profile.baseUrl || updated.workspace !== profile.workspace ||
       updated.store !== profile.store || updated.featureType !== profile.featureType || updated.username !== profile.username
@@ -326,7 +367,7 @@ function App() {
         profiles={profiles} selectedId={profile.id} password={password} busy={busy}
         onSelect={selectProfile} onChange={updateProfile}
         onPassword={(value) => setPasswords((current) => ({ ...current, [profile.id]: value }))}
-        onAdd={addProfile} onRemove={removeProfile} onRead={() => void readConfiguration()}
+        onAdd={addProfile} onRemove={removeProfile} onRead={() => void readConfiguration()} onSave={() => void saveEnvironment()}
         onExportPlain={() => void exportPlainProfiles()} onImportPlain={() => void importPlainProfiles()}
         onExportEncrypted={() => { setEncryptedPassphrase(''); setEncryptedDialog('export') }}
         onImportEncrypted={() => void startEncryptedImport()}
@@ -344,7 +385,7 @@ function App() {
         <section className="read-summary" aria-label="已读取的 Feature Type 配置">
           <div><span className="summary-label">Feature Type</span><strong>{snapshot.profile.featureType}</strong></div>
           <div><span className="summary-label">SQL View</span><strong>{snapshot.virtualTable.name}</strong></div>
-          <div><span className="summary-label">几何字段</span><strong>{snapshot.virtualTable.geometry || '未指定'}</strong></div>
+          <div><span className="summary-label">几何字段</span><strong>{virtualTableGeometryLabel(snapshot.virtualTable)}</strong></div>
           <div className="backup-path"><span className="backup-path-heading"><span className="summary-label">原始完整 JSON 备份</span><button className="button quiet" type="button" onClick={() => void openBackupDirectory()}>打开备份目录</button></span><code>{snapshot.beforePath}</code></div>
         </section>
 

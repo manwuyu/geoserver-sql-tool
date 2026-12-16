@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "geoserver-sql-tool"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "log",
  "reqwest 0.12.28",
@@ -1030,6 +1030,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "tauri-plugin-log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

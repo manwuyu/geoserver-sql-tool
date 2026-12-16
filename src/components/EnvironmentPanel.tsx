@@ -12,6 +12,7 @@ interface Props {
   onAdd(): void
   onRemove(): void
   onRead(): void
+  onSave(): void
   onExportPlain(): void
   onImportPlain(): void
   onExportEncrypted(): void
@@ -40,6 +41,7 @@ export default function EnvironmentPanel(props: Props) {
             {props.profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
           <button className="button quiet" type="button" onClick={props.onAdd}>新增环境</button>
+          <button className="button secondary" type="button" disabled={props.busy} onClick={props.onSave}>保存环境</button>
           <button className="button quiet" type="button" disabled={props.profiles.length <= 1} onClick={props.onRemove}>删除</button>
         </div>
       </div>
@@ -54,7 +56,7 @@ export default function EnvironmentPanel(props: Props) {
         <label className="field"><span>GeoServer 密码</span><span className="password-control"><input aria-label="GeoServer 密码" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={props.password} onChange={(event) => props.onPassword(event.target.value)} /><button type="button" className="reveal-button" aria-label={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword(!showPassword)}>{showPassword ? '隐藏' : '显示'}</button></span></label>
       </div>
 
-      <p className="security-note"><span aria-hidden="true">!</span> 密码只保存在当前会话；HTTP 内网连接不加密，敏感环境建议配置 HTTPS。</p>
+      <p className="security-note"><span aria-hidden="true">!</span> 点击“保存环境”可在 Windows 本机加密记住密码；HTTP 内网连接不加密，敏感环境建议配置 HTTPS。</p>
       <div className="environment-footer">
         <div className="backup-actions" aria-label="环境备份">
           <button className="button quiet" type="button" onClick={props.onExportPlain}>导出环境参数</button>

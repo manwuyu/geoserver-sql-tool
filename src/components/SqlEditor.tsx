@@ -1,4 +1,5 @@
 import type { JdbcVirtualTable } from '../lib/model'
+import { virtualTableGeometryLabel, virtualTableParameters } from '../lib/feature-type'
 
 interface Props {
   sql: string
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export default function SqlEditor(props: Props) {
+  const parameters = virtualTableParameters(props.virtualTable)
   const changed = props.sql !== props.originalSql
   const canPut = props.checked && changed && !props.error && !props.busy
   return (
@@ -30,11 +32,11 @@ export default function SqlEditor(props: Props) {
       </div>
 
       <div className="sql-meta">
-        <span>几何字段 <strong>{props.virtualTable.geometry || '未指定'}</strong></span>
-        <span>参数 {props.virtualTable.parameter?.length ?? 0}</span>
+        <span>几何字段 <strong>{virtualTableGeometryLabel(props.virtualTable)}</strong></span>
+        <span>参数 {parameters.length}</span>
         <div className="parameter-list" aria-label="Virtual Table 参数">
-          {props.virtualTable.parameter?.map((parameter) => <code key={parameter.name}>{`%${parameter.name}%`}</code>)}
-          {!props.virtualTable.parameter?.length && <span>无</span>}
+          {parameters.map((parameter, index) => <code key={parameter.name ?? index}>{`%${parameter.name ?? '未命名'}%`}</code>)}
+          {!parameters.length && <span>无</span>}
         </div>
       </div>
 

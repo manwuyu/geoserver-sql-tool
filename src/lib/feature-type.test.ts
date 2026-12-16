@@ -52,6 +52,20 @@ describe('GeoServer SQL View configuration', () => {
       .toThrow(/missing/)
   })
 
+  it('accepts a single parameter object and preserves native geometry metadata during SQL-only changes', () => {
+    const original = sample()
+    const table = findVirtualTable(original, defaultProfile.featureType)
+    Object.assign(table, {
+      geometry: { name: 'geom', type: 'Point', srid: 4490 },
+      parameter: { name: 'tenantId', defaultValue: 'test' },
+    })
+    const changed = replaceSql(original, defaultProfile.featureType, 'select id from stations where tenant = %tenantId%')
+    const changedTable = findVirtualTable(changed, defaultProfile.featureType)
+    expect(changedTable.geometry).toEqual(table.geometry)
+    expect(changedTable.parameter).toEqual(table.parameter)
+    expect(table.sql).toBe('select id, geom from gate_station')
+  })
+
   it('supports a single metadata entry object returned by older GeoServer versions', () => {
     const data = sample([{ '@key': 'JDBC_VIRTUAL_TABLE', virtualTable: { name: defaultProfile.featureType, sql: 'select 1' } }])
     const changed = replaceSql(data, defaultProfile.featureType, 'select 2')

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "GeoServer SQL 工具",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "identifier": "com.vortex.geoserversql",
   "build": {
     "frontendDist": "../dist",

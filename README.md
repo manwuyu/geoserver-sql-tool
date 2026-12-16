@@ -23,6 +23,15 @@ npm run tauri build -- --bundles nsis
 
 NSIS 安装程序生成在 `src-tauri/target/release/bundle/nsis/`；MSI 可用 `npm run tauri build -- --bundles msi` 生成。
 
+如果本机已经安装 NSIS，但 Tauri 仍尝试联网下载，可在当前 PowerShell 显式设置其路径后构建：
+
+```powershell
+$env:NSIS_PATH = 'C:\Program Files (x86)\NSIS'
+npm run tauri build -- --bundles nsis
+```
+
+安装 Rust 后若旧终端找不到 Cargo，请重新打开终端，或在当前终端执行 `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`。
+
 ## macOS 本地构建
 
 在 Mac 解压源码后，安装 Node.js 22、Rust stable 和 Xcode Command Line Tools：
@@ -51,7 +60,9 @@ npm run tauri build -- --bundles app,dmg
 
 ## 环境与凭据
 
-默认环境为“测试环境”：`http://192.168.1.244:8090/geoserver`、用户名 `vortex`、工作区 `zhsw`、存储 `zhsw_gis`、Feature Type `zhsw_gate_station_mirror`。密码只保留在当前应用会话，不写入普通环境配置。普通 JSON 导入/导出仅含非秘密字段；完整环境可使用 PBKDF2-SHA-256（310,000 轮）和 AES-256-GCM 加密后导入/导出。
+默认环境为“测试环境”：`http://192.168.1.244:8090/geoserver`、用户名 `vortex`、工作区 `zhsw`、存储 `zhsw_gis`、Feature Type `zhsw_gate_station_mirror`。非秘密字段自动保存在本机。点击“保存环境”后，Windows 使用 DPAPI 以当前用户密钥加密保存密码，下次打开自动恢复；修改服务器地址或用户名后不会套用旧凭据。密码文件位于应用数据目录的 `credentials/`，复制到其他机器或 Windows 用户后不能解密。其他平台目前仍使用会话密码及加密环境导入导出。
+
+普通 JSON 导入/导出仅含非秘密字段；跨机器迁移完整环境可使用 PBKDF2-SHA-256（310,000 轮）和 AES-256-GCM 加密后导入/导出。
 
 HTTP Basic Auth 不加密传输内容。内网 HTTP 仅适用于可信网络；敏感环境请使用 HTTPS。
 
