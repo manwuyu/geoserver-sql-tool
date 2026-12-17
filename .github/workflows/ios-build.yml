@@ -1,0 +1,71 @@
+name: Build iOS IPA (iPad / iPhone)
+
+# 手动触发：在 GitHub 仓库 Actions 页面点 "Run workflow"
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust iOS targets
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+
+      - name: Install CocoaPods
+        run: brew install cocoapods
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Init iOS project
+        run: npm run tauri:init:ios -- --ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build unsigned iOS app (device, aarch64)
+        # 未签名构建：无需 Apple Developer 账号
+        # tauri 在导出 IPA 阶段会因签名失败，但会先产出可用的 .app
+        continue-on-error: true
+        run: npm run tauri:build:ios -- --no-sign --ci
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          echo "--- Searching for built .app ---"
+          find src-tauri -type d -name '*.app' 2>/dev/null | head -20
+          APP=$(find src-tauri -type d -name '*.app' 2>/dev/null | grep -i 'Release-iphoneos\|\.xcarchive' | head -1)
+          if [ -z "$APP" ]; then
+            APP=$(find src-tauri -type d -name '*.app' 2>/dev/null | head -1)
+          fi
+          echo "Picked: $APP"
+          if [ -z "$APP" ]; then
+            echo "ERROR: No .app found. Build may have failed before archiving."; exit 1
+          fi
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          chmod -R 755 Payload
+          zip -q -r "GeoServer-SQL-Tool_ios_unsigned.ipa" Payload
+          echo "IPA created:"; ls -lh GeoServer-SQL-Tool_ios_unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: geoserver-sql-ios-unsigned
+          path: GeoServer-SQL-Tool_ios_unsigned.ipa
+          if-no-files-found: error
