@@ -3,6 +3,12 @@ import type { EnvironmentProfile } from './model'
 
 export const PROFILE_STORAGE_KEY = 'geoserver-sql-tool:profiles:v1'
 
+export function rememberFeatureType(profile: EnvironmentProfile, featureType = profile.featureType): EnvironmentProfile {
+  const name = featureType.trim()
+  if (!name) return profile
+  return { ...profile, featureTypes: [...new Set([...(profile.featureTypes ?? []), name])] }
+}
+
 export function loadProfiles(storage: Storage = localStorage): EnvironmentProfile[] {
   try {
     const parsed: unknown = JSON.parse(storage.getItem(PROFILE_STORAGE_KEY) ?? 'null')
@@ -31,6 +37,8 @@ export function parsePlainProfileImport(text: string): EnvironmentProfile[] {
 
 function isProfile(value: unknown): value is EnvironmentProfile {
   if (!value || typeof value !== 'object') return false
+  const profile = value as Record<string, unknown>
   return ['id', 'name', 'baseUrl', 'username', 'workspace', 'store', 'featureType']
-    .every((key) => typeof (value as Record<string, unknown>)[key] === 'string')
+    .every((key) => typeof profile[key] === 'string') &&
+    (profile.featureTypes === undefined || (Array.isArray(profile.featureTypes) && profile.featureTypes.every((name) => typeof name === 'string')))
 }

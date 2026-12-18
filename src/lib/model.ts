@@ -6,6 +6,7 @@ export interface EnvironmentProfile {
   workspace: string
   store: string
   featureType: string
+  featureTypes?: string[]
 }
 
 export interface GeoServerResponse {
@@ -24,14 +25,20 @@ export interface JdbcParameter {
   name?: string
   defaultValue?: string
   regexp?: string
+  regexpValidator?: string
   [key: string]: unknown
 }
 
 export interface JdbcVirtualTable {
   name: string
   sql: string
+  keyColumn?: string
   geometry?: string | JdbcGeometry | JdbcGeometry[]
   parameter?: JdbcParameter | JdbcParameter[]
+  parameters?: {
+    parameter?: JdbcParameter | JdbcParameter[]
+    [key: string]: unknown
+  }
   [key: string]: unknown
 }
 
@@ -42,6 +49,10 @@ export interface GeoServerFeatureType {
     srs?: string
     metadata?: {
       entry?: Array<{ '@key'?: string; virtualTable?: JdbcVirtualTable; [key: string]: unknown }>
+      [key: string]: unknown
+    }
+    attributes?: {
+      attribute?: Array<{ name?: string; binding?: string; [key: string]: unknown }> | { name?: string; binding?: string; [key: string]: unknown }
       [key: string]: unknown
     }
     [key: string]: unknown
@@ -61,10 +72,13 @@ export interface WorkflowSnapshot {
   original: GeoServerFeatureType
   sql: string
   virtualTable: JdbcVirtualTable
+  isNewFeatureType?: boolean
+  sourceFeatureType?: string
+  draftPath?: string
 }
 
 export interface GeoServerRequest {
-  method: 'GET' | 'PUT'
+  method: 'GET' | 'PUT' | 'POST'
   url: string
   username: string
   password: string

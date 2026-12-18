@@ -47,6 +47,41 @@ export function buildFeatureTypeUrl(profile: EnvironmentProfile): string {
   return `${cleanBaseUrl(profile.baseUrl)}/rest/workspaces/${workspace}/datastores/${store}/featuretypes/${featureType}.json`
 }
 
+export function buildFeatureTypesCollectionUrl(profile: EnvironmentProfile): string {
+  validateProfile(profile)
+  const workspace = encodeURIComponent(profile.workspace.trim())
+  const store = encodeURIComponent(profile.store.trim())
+  return `${cleanBaseUrl(profile.baseUrl)}/rest/workspaces/${workspace}/datastores/${store}/featuretypes.json`
+}
+
+export function buildDescribeFeatureTypeUrl(profile: EnvironmentProfile): string {
+  validateProfile(profile)
+  const url = new URL(`${encodeURIComponent(profile.workspace.trim())}/wfs`, `${cleanBaseUrl(profile.baseUrl)}/`)
+  url.search = new URLSearchParams({
+    service: 'WFS', version: '1.0.0', request: 'DescribeFeatureType',
+    typeName: `${profile.workspace}:${profile.featureType}`,
+  }).toString()
+  return url.toString()
+}
+
+export function buildDefaultFeatureCheckUrl(profile: EnvironmentProfile, parameters: { name?: string; defaultValue?: string }[]): string | null {
+  validateProfile(profile)
+  if (parameters.some((parameter) => parameter.defaultValue == null || parameter.defaultValue === '')) return null
+  const viewparams = parameters.map(({ name, defaultValue }) => `${name}:${defaultValue}`).join(';')
+  const url = new URL(`${encodeURIComponent(profile.workspace.trim())}/wms`, `${cleanBaseUrl(profile.baseUrl)}/`)
+  url.search = new URLSearchParams({
+    service: 'WFS', version: '1.0.0', request: 'GetFeature', outputFormat: 'application/json',
+    typeName: `${profile.workspace}:${profile.featureType}`, maxFeatures: '1', startIndex: '0',
+    ...(viewparams ? { viewparams } : {}),
+  }).toString()
+  return url.toString()
+}
+
+export function buildLayersUrl(profile: EnvironmentProfile): string {
+  validateProfile(profile)
+  return `${cleanBaseUrl(profile.baseUrl)}/rest/layers.json`
+}
+
 export function buildWfsUrl(profile: EnvironmentProfile, tenantId: string, maxFeatures = 1): string {
   validateProfile(profile)
   if (!tenantId.trim()) throw new Error('请输入 tenantId 后再运行 WFS 验证。')

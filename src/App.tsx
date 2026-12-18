@@ -5,22 +5,24 @@ import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
 import EnvironmentPanel from './components/EnvironmentPanel'
 import SqlEditor from './components/SqlEditor'
 import VerificationPanel from './components/VerificationPanel'
+import CreateFeatureTypeDialog from './components/CreateFeatureTypeDialog'
+import NetworkPanel from './components/NetworkPanel'
 import { buildWfsUrl, defaultProfile, validateProfile } from './lib/config'
 import {
   decryptEnvironmentBackup,
   encryptEnvironmentBackup,
   writeTextBackup,
 } from './lib/backup'
-import { replaceSql, virtualTableGeometryLabel } from './lib/feature-type'
+import { replaceSql, virtualTableGeometryLabel, virtualTableParameters } from './lib/feature-type'
 import { requestGeoServer } from './lib/http'
-import type { EnvironmentProfile, GeoServerResponse, WorkflowSnapshot } from './lib/model'
+import type { EnvironmentProfile, GeoServerResponse, JdbcParameter, WorkflowSnapshot } from './lib/model'
 import {
   createPlainProfileExport,
   loadProfiles,
   parsePlainProfileImport,
   saveProfiles,
 } from './lib/profiles'
-import { readFeatureType, updateFeatureType } from './lib/workflow'
+import { listFeatureTypes, readFeatureType, reloadGeoServer, updateFeatureType } from './lib/workflow'
 import { isFeatureCollectionResponse } from './lib/wfs'
 import './styles.css'
 
@@ -54,6 +56,16 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('尚未读取完整配置。')
   const [confirmPut, setConfirmPut] = useState(false)
+  const [reloadAfterPut, setReloadAfterPut] = useState(false)
+  const [updateResult, setUpdateResult] = useState<{ kind: 'success' | 'failure' | 'warning'; title: string; message: string } | null>(null)
+  const [advertised, setAdvertised] = useState(true)
+  const [keyColumn, setKeyColumn] = useState('')
+  const [geometryName, setGeometryName] = useState('')
+  const [geometryType, setGeometryType] = useState('')
+  const [geometrySrid, setGeometrySrid] = useState('')
+  const [sqlParameters, setSqlParameters] = useState<JdbcParameter[]>([])
+  const [parametersDirty, setParametersDirty] = useState(false)
+  const [metadataDirty, setMetadataDirty] = useState(false)
   const [tenantId, setTenantId] = useState('')
   const [wfsResult, setWfsResult] = useState<{ status: number; body: string; url: string }>()
   const [encryptedDialog, setEncryptedDialog] = useState<EncryptedDialogMode>(null)
@@ -61,6 +73,7 @@ function App() {
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState('')
   const [datePreview, setDatePreview] = useState('')
   const [removeOrderBy, setRemoveOrderBy] = useState(false)
+  const [showCreateFeatureType, setShowCreateFeatureType] = useState(false)
 
   const profile = profiles.find((item) => item.id === selectedId) ?? profiles[0] ?? defaultProfile
   const password = passwords[profile.id] ?? ''
@@ -104,12 +117,19 @@ function App() {
   const parameterError = useMemo(() => {
     if (!snapshot || !sql.trim()) return sql.trim() ? '' : 'SQL 不能为空。'
     try {
-      replaceSql(snapshot.original, profile.featureType, sql)
+      replaceSql(snapshot.original, snapshot.profile.featureType, sql, {
+        advertised,
+        keyColumn,
+        geometry: { name: geometryName.trim(), type: geometryType, srid: Number(geometrySrid) },
+        parameters: sqlParameters,
+      })
       return ''
     } catch (error) {
       return error instanceof Error ? error.message : 'SQL 参数检查失败。'
     }
-  }, [profile.featureType, snapshot, sql])
+  }, [advertised, geometryName, geometrySrid, geometryType, keyColumn, snapshot, sql, sqlParameters])
+
+  const hasChanges = Boolean(snapshot && (snapshot.isNewFeatureType || sql !== snapshot.sql || parametersDirty || metadataDirty))
 
   function updateProfile(updated: EnvironmentProfile) {
     setProfiles((current) => current.map((item) => item.id === updated.id ? updated : item))
@@ -171,6 +191,33 @@ function App() {
       const loaded = await readFeatureType(profile, password)
       setSnapshot(loaded)
       setSql(loaded.sql)
+      setAdvertised(typeof loaded.original.featureType.advertised === 'boolean' ? loaded.original.featureType.advertised : true)
+      setKeyColumn(loaded.virtualTable.keyColumn ?? '')
+      setSqlParameters(virtualTableParameters(loaded.virtualTable).map((parameter) => ({
+        ...parameter,
+      })))
+      setParametersDirty(false)
+      setMetadataDirty(false)
+      const geometry = loaded.virtualTable.geometry
+      const firstGeometry = Array.isArray(geometry) ? geometry[0] : geometry
+      const binding = loaded.original.featureType.attributes?.attribute
+      const attributes = binding ? (Array.isArray(binding) ? binding : [binding]) : []
+      const geometryAttribute = attributes.find((attribute) => attribute?.name === (typeof firstGeometry === 'object' ? firstGeometry?.name : firstGeometry))
+      const inferredType = geometryAttribute?.binding?.split('.').at(-1) ?? ''
+      const inferredSrid = loaded.original.featureType.srs?.match(/(?:EPSG:)?(\d+)$/)?.[1] ?? ''
+      if (firstGeometry && typeof firstGeometry === 'object') {
+        setGeometryName(firstGeometry.name ?? '')
+        setGeometryType(firstGeometry.type ?? inferredType)
+        setGeometrySrid(String(firstGeometry.srid ?? inferredSrid))
+      } else {
+        setGeometryName(typeof firstGeometry === 'string' ? firstGeometry : '')
+        setGeometryType(inferredType)
+        setGeometrySrid(inferredSrid)
+      }
+      setProfiles((current) => current.map((item) => item.id === profile.id
+        ? { ...item, featureTypes: [...new Set([...(item.featureTypes ?? []), item.featureType.trim()])] }
+        : item))
+      setUpdateResult(null)
       setNotice(`已读取完整配置并完成原始备份：${loaded.beforePath}`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '读取失败。')
@@ -179,10 +226,67 @@ function App() {
     }
   }
 
+  function loadSnapshotIntoEditor(loaded: WorkflowSnapshot) {
+    setSnapshot(loaded)
+    setSql(loaded.sql)
+    setAdvertised(typeof loaded.original.featureType.advertised === 'boolean' ? loaded.original.featureType.advertised : true)
+    setKeyColumn(loaded.virtualTable.keyColumn ?? '')
+    setSqlParameters(virtualTableParameters(loaded.virtualTable).map((parameter) => ({ ...parameter })))
+    setParametersDirty(false)
+    setMetadataDirty(false)
+    const geometry = loaded.virtualTable.geometry
+    const firstGeometry = Array.isArray(geometry) ? geometry[0] : geometry
+    const values = loaded.original.featureType.attributes?.attribute
+    const attributes = values ? (Array.isArray(values) ? values : [values]) : []
+    const geometryAttribute = attributes.find((attribute) => attribute?.name === (typeof firstGeometry === 'object' ? firstGeometry?.name : firstGeometry))
+    const inferredType = geometryAttribute?.binding?.split('.').at(-1) ?? ''
+    const inferredSrid = loaded.original.featureType.srs?.match(/(?:EPSG:)?(\d+)$/)?.[1] ?? ''
+    if (firstGeometry && typeof firstGeometry === 'object') {
+      setGeometryName(firstGeometry.name ?? '')
+      setGeometryType(firstGeometry.type ?? inferredType)
+      setGeometrySrid(String(firstGeometry.srid ?? inferredSrid))
+    } else {
+      setGeometryName(typeof firstGeometry === 'string' ? firstGeometry : '')
+      setGeometryType(inferredType)
+      setGeometrySrid(inferredSrid)
+    }
+    setProfiles((current) => current.map((item) => item.id === loaded.profile.id
+      ? { ...item, featureType: loaded.profile.featureType, featureTypes: [...new Set([...(item.featureTypes ?? []), loaded.profile.featureType.trim()])] }
+      : item))
+    setChecked(false)
+    setSqlError('')
+    setWfsResult(undefined)
+  }
+
+  async function loadFeatureTypes() {
+    if (!password) {
+      setNotice('请先输入 GeoServer 密码。')
+      return
+    }
+    setBusy(true)
+    setNotice('正在读取 GeoServer 全局图层列表…')
+    try {
+      const names = await listFeatureTypes(profile, password)
+      setProfiles((current) => current.map((item) => item.id === profile.id
+        ? { ...item, featureTypes: [...new Set([...(item.featureTypes ?? []), ...names])] }
+        : item))
+      setNotice(`已读取 ${names.length} 个“${profile.workspace}”工作区图层，可在 Feature Type 中模糊搜索。`)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '读取图层列表失败。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function checkSql() {
     if (!snapshot) return
     try {
-      replaceSql(snapshot.original, profile.featureType, sql)
+      replaceSql(snapshot.original, snapshot.profile.featureType, sql, {
+        advertised,
+        keyColumn,
+        geometry: { name: geometryName.trim(), type: geometryType, srid: Number(geometrySrid) },
+        parameters: sqlParameters,
+      })
       setChecked(true)
       setSqlError('')
       setNotice('SQL 检查通过。更新前会展示目标和完整 JSON。')
@@ -198,26 +302,61 @@ function App() {
     if (!snapshot || !checked || parameterError) return
     setBusy(true)
     setConfirmPut(false)
-    setNotice('已保存修改后完整 JSON，正在 PUT 并重新 GET 验证…')
+    setUpdateResult(null)
+      setNotice(snapshot.isNewFeatureType ? '新 Feature Type 创建并重新 GET 验证完成。' : '服务器配置已更新并重新读取验证。')
     try {
-      const result = await updateFeatureType(snapshot, sql, password)
-      setNotice(`服务器 SQL 已验证一致。修改后备份：${result.afterPath}；验证备份：${result.verifyPath}${result.reconciledAfterUncertainPut ? '（PUT 响应中断，通过 GET 确认服务器已更新）' : ''}`)
+      const result = await updateFeatureType(snapshot, sql, password, undefined, {
+        advertised,
+        keyColumn,
+        geometry: { name: geometryName.trim(), type: geometryType, srid: Number(geometrySrid) },
+        parameters: sqlParameters,
+      })
+      let reloadMessage = '未执行 GeoServer 刷新。'
+      let kind: 'success' | 'warning' = 'success'
+      if (reloadAfterPut) {
+        try {
+          const reloadStatus = await reloadGeoServer(snapshot.isNewFeatureType ? snapshot.profile : profile, password)
+          reloadMessage = `GeoServer 刷新成功（HTTP ${reloadStatus}）。`
+        } catch (reloadError) {
+          kind = 'warning'
+          reloadMessage = `配置更新及 GET 核验成功，但 GeoServer 刷新失败：${reloadError instanceof Error ? reloadError.message : '未知错误'}`
+        }
+      }
+      setUpdateResult({
+        kind,
+        title: kind === 'success' ? (result.method === 'POST' ? '新图层创建成功' : '配置更新成功') : '配置已写入，但刷新失败',
+        message: `${result.method} HTTP ${result.putStatus}；重新 GET 核验 HTTP ${result.verifyStatus}，SQL、参数、keyColumn、geometry 和属性 binding 一致。${reloadMessage}最终配置备份：${result.afterPath}；验证备份：${result.verifyPath}${result.reconciledAfterUncertainPut ? `（${result.method} 响应中断，通过 GET 确认已写入）` : ''}`,
+      })
+      setNotice(snapshot.isNewFeatureType ? 'New Feature Type created and verified.' : 'GeoServer configuration updated and verified.')
       setChecked(false)
+      if (snapshot.isNewFeatureType) {
+        try {
+          const loaded = await readFeatureType(snapshot.profile, password)
+          loadSnapshotIntoEditor(loaded)
+          setNotice(`新图层已 POST 创建并载入编辑器，配置备份：${loaded.beforePath}`)
+        } catch (reloadError) {
+          setSnapshot(null)
+          setNotice(`新图层已创建并通过 GET 核验，但载入编辑器失败：${reloadError instanceof Error ? reloadError.message : '请手动重新读取该图层'}`)
+        }
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'GeoServer 更新或验证失败。')
+      const message = error instanceof Error ? error.message : 'GeoServer 更新或验证失败。'
+      setUpdateResult({ kind: 'failure', title: '配置更新失败或未能确认', message })
+      setNotice(message)
     } finally {
       setBusy(false)
     }
   }
 
   async function runWfsCheck() {
+    const targetProfile = snapshot?.profile ?? profile
     if (!password || !tenantId.trim()) {
       setNotice('WFS 验证需要 GeoServer 密码和 tenantId。')
       return
     }
     let url: string
     try {
-      url = buildWfsUrl(profile, tenantId, 1)
+      url = buildWfsUrl(targetProfile, tenantId, 1)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'WFS 请求参数无效。')
       return
@@ -226,16 +365,16 @@ function App() {
     setWfsResult(undefined)
     setNotice('正在请求 WFS GeoJSON…')
     try {
-      const response = await requestGeoServer({ method: 'GET', url, username: profile.username, password })
+      const response = await requestGeoServer({ method: 'GET', url, username: targetProfile.username, password })
       const okay = response.status >= 200 && response.status < 300 && isFeatureCollectionResponse(response.body)
       if (!okay) {
-        const evidenceName = `${profile.featureType}.${stamp()}.wfs-error.txt`
+        const evidenceName = `${targetProfile.featureType}.${stamp()}.wfs-error.txt`
         let evidence = ''
         try { evidence = await writeTextBackup(evidenceName, response.body) } catch { /* 保留响应到界面；备份目录不可写时报告路径失败。 */ }
         setWfsResult(responseToView(response, url))
         setNotice(`WFS 返回非成功状态或非 GeoJSON 响应（HTTP ${response.status}）。${evidence ? `响应已保存：${evidence}` : '错误响应备份失败，请检查备份目录。'}`)
       } else {
-        const evidence = await writeTextBackup(`${profile.featureType}.${stamp()}.wfs.json`, response.body)
+        const evidence = await writeTextBackup(`${targetProfile.featureType}.${stamp()}.wfs.json`, response.body)
         setWfsResult(responseToView(response, url))
         setNotice(`WFS 返回有效 JSON（HTTP ${response.status}）。响应备份：${evidence}`)
       }
@@ -361,8 +500,10 @@ function App() {
         <a className="brand-mark" href="#top" aria-label="回到顶部">GS</a>
         <div><p className="eyebrow">GEO SERVER OPERATIONS</p><h1>GeoServer SQL 更新工具</h1></div>
         <div className="header-status"><span className={`status-indicator ${snapshot ? 'connected' : ''}`} />{snapshot ? '已读取并备份' : '等待连接'}</div>
+        <NetworkPanel />
       </header>
 
+      <div className="create-feature-type-launch"><button className="button primary" type="button" disabled={!password || busy} onClick={() => setShowCreateFeatureType(true)}>新增 SQL View</button></div>
       <EnvironmentPanel
         profiles={profiles} selectedId={profile.id} password={password} busy={busy}
         onSelect={selectProfile} onChange={updateProfile}
@@ -371,6 +512,7 @@ function App() {
         onExportPlain={() => void exportPlainProfiles()} onImportPlain={() => void importPlainProfiles()}
         onExportEncrypted={() => { setEncryptedPassphrase(''); setEncryptedDialog('export') }}
         onImportEncrypted={() => void startEncryptedImport()}
+        onLoadFeatureTypes={() => void loadFeatureTypes()}
       />
 
       {notice && <p className="global-notice" role="status" aria-live="polite">{notice}</p>}
@@ -383,7 +525,7 @@ function App() {
 
       {snapshot ? <>
         <section className="read-summary" aria-label="已读取的 Feature Type 配置">
-          <div><span className="summary-label">Feature Type</span><strong>{snapshot.profile.featureType}</strong></div>
+          <div><span className="summary-label">Feature Type</span><strong>{snapshot.profile.featureType}{snapshot.isNewFeatureType ? ' (draft)' : ''}</strong></div>
           <div><span className="summary-label">SQL View</span><strong>{snapshot.virtualTable.name}</strong></div>
           <div><span className="summary-label">几何字段</span><strong>{virtualTableGeometryLabel(snapshot.virtualTable)}</strong></div>
           <div className="backup-path"><span className="backup-path-heading"><span className="summary-label">原始完整 JSON 备份</span><button className="button quiet" type="button" onClick={() => void openBackupDirectory()}>打开备份目录</button></span><code>{snapshot.beforePath}</code></div>
@@ -391,12 +533,19 @@ function App() {
 
         <SqlEditor
           sql={sql} originalSql={snapshot.sql} virtualTable={snapshot.virtualTable}
+          parameters={sqlParameters} hasChanges={hasChanges}
           error={sqlError || (checked ? parameterError : '')} checked={checked} busy={busy}
           onChange={(value) => { setSql(value); setChecked(false); setSqlError('') }}
-          onCheck={checkSql} onPut={() => setConfirmPut(true)}
+          onParametersChange={(value) => { setSqlParameters(value); setParametersDirty(true); setChecked(false); setSqlError('') }}
+          onCheck={checkSql} onPut={() => setConfirmPut(true)} submitLabel={snapshot.isNewFeatureType ? 'POST ????' : undefined}
           onRestore={() => { setSql(snapshot.sql); setChecked(false); setSqlError(''); setNotice('已恢复为本次读取的原始 SQL。') }}
           onImport={() => void importSql()} onExport={() => void exportSql()}
           onDatePreview={() => { setDatePreview(dateFormatPreview(sql)); setRemoveOrderBy(false) }}
+          advertised={advertised} onAdvertisedChange={(value) => { setAdvertised(value); setMetadataDirty(true); setChecked(false) }}
+          keyColumn={keyColumn} onKeyColumnChange={(value) => { setKeyColumn(value); setMetadataDirty(true); setChecked(false) }}
+          geometryName={geometryName} onGeometryNameChange={(value) => { setGeometryName(value); setMetadataDirty(true); setChecked(false) }}
+          geometryType={geometryType} onGeometryTypeChange={(value) => { setGeometryType(value); setMetadataDirty(true); setChecked(false) }}
+          geometrySrid={geometrySrid} onGeometrySridChange={(value) => { setGeometrySrid(value); setMetadataDirty(true); setChecked(false) }}
         />
 
         <VerificationPanel tenantId={tenantId} busy={busy} result={wfsResult} onTenantId={setTenantId} onRun={() => void runWfsCheck()} />
@@ -406,13 +555,19 @@ function App() {
         <p>工具会先 GET 完整 Feature Type JSON 并写入本机备份。备份成功后才开放 SQL 编辑。</p>
       </section>}
 
-      <footer className="app-footer"><span>仅更新目标 JDBC Virtual Table 的 SQL 字段</span><span>不会自动 reload 或 reset GeoServer</span></footer>
+      <footer className="app-footer"><span>更新 SQL、advertised 和 geometry 字段</span><span>GeoServer 刷新仅按确认框中的勾选执行</span></footer>
+
+      {updateResult && <section className={`update-result update-result-${updateResult.kind}`} role="alert" aria-label="配置更新结果" aria-live="assertive">
+        <div className="update-result-heading"><strong>{updateResult.title}</strong><button className="button quiet" type="button" onClick={() => setUpdateResult(null)}>关闭</button></div>
+        <p>{updateResult.message}</p>
+      </section>}
 
       {confirmPut && snapshot && <div className="modal-backdrop" role="presentation"><section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <p className="eyebrow">请确认写入目标</p><h2 id="confirm-title">PUT 完整 Feature Type 配置？</h2>
-        <p>将把 SQL View 修改写入 GeoServer。原始完整 JSON 和修改后完整 JSON 都已备份。</p>
-        <dl><div><dt>环境</dt><dd>{profile.name}</dd></div><div><dt>工作区 / 数据存储</dt><dd>{profile.workspace} / {profile.store}</dd></div><div><dt>Feature Type</dt><dd>{profile.featureType}</dd></div><div><dt>REST 地址</dt><dd>{snapshot.featureTypeUrl}</dd></div></dl>
-        <div className="modal-actions"><button className="button quiet" type="button" onClick={() => setConfirmPut(false)}>返回检查</button><button className="button danger" type="button" disabled={busy} onClick={() => void applyUpdate()}>确认 PUT 并验证</button></div>
+        <p className="eyebrow">{snapshot.isNewFeatureType ? '?????????' : '???????'}</p><h2 id="confirm-title">{snapshot.isNewFeatureType ? 'POST ???? Feature Type ???' : 'PUT ?? Feature Type ???'}</h2>
+        <p>{snapshot.isNewFeatureType ? 'Create the new SQL View from the final edited JSON. The source and final JSON backups are ready.' : 'Update the existing SQL View with the complete edited JSON. The original and final JSON backups are ready.'}</p>
+        {!snapshot.isNewFeatureType && <label className="checkbox-row reload-choice"><input aria-label="更新后刷新 GeoServer" type="checkbox" checked={reloadAfterPut} onChange={(event) => setReloadAfterPut(event.target.checked)} />更新成功并重新 GET 验证后，调用 GeoServer REST 刷新配置（/rest/reload）</label>}
+        <dl><div><dt>环境</dt><dd>{snapshot.profile.name}</dd></div><div><dt>工作区 / 数据存储</dt><dd>{snapshot.profile.workspace} / {snapshot.profile.store}</dd></div><div><dt>Feature Type</dt><dd>{snapshot.profile.featureType}</dd></div><div><dt>REST 地址</dt><dd>{snapshot.featureTypeUrl}</dd></div></dl>
+        <div className="modal-actions"><button className="button quiet" type="button" onClick={() => setConfirmPut(false)}>返回检查</button><button className="button danger" type="button" disabled={busy} onClick={() => void applyUpdate()}>{snapshot.isNewFeatureType ? '确认 POST 创建并验证' : '确认 PUT 并验证'}</button></div>
       </section></div>}
 
       {datePreview !== '' && <div className="modal-backdrop" role="presentation"><section className="confirm-dialog date-dialog" role="dialog" aria-modal="true" aria-labelledby="date-preview-title">
@@ -429,6 +584,7 @@ function App() {
         <label className="field"><span>备份口令（至少 12 个字符）</span><input autoFocus type="password" value={encryptedPassphrase} onChange={(event) => setEncryptedPassphrase(event.target.value)} /></label>
         <div className="modal-actions"><button className="button quiet" type="button" onClick={() => setEncryptedDialog(null)}>取消</button><button className="button primary" type="button" onClick={() => void completeEncryptedBackup()}>{encryptedDialog === 'export' ? '加密并导出' : '解密并导入'}</button></div>
       </section></div>}
+      {showCreateFeatureType && <CreateFeatureTypeDialog profile={profile} password={password} onClose={() => setShowCreateFeatureType(false)} onLoadDraft={(loaded) => { loadSnapshotIntoEditor(loaded); setShowCreateFeatureType(false); setNotice(`Loaded a full copy of ${loaded.sourceFeatureType} into the editor. Backup: ${loaded.beforePath}. The new layer has not been sent to GeoServer.`) }} />}
     </main>
   )
 }

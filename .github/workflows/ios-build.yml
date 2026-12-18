@@ -1,0 +1,71 @@
+name: Build iOS and iPadOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: iPhone and iPad app (unsigned)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Install CocoaPods
+        run: brew install cocoapods
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri iOS project
+        run: npm run tauri -- ios init --ci
+
+      - name: Build iOS/iPadOS device app
+        run: npm run tauri -- ios build --target aarch64 --no-sign --ci
+
+      - name: Package unsigned app for device
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$(find src-tauri -type d -name '*.app' -not -path '*Simulator*' -print -quit)"
+          if [[ -z "$APP" ]]; then
+            echo "No iOS .app bundle found under src-tauri"
+            find src-tauri -type d -name '*.app' -print
+            exit 1
+          fi
+          mkdir -p artifacts/device/Payload
+          ditto "$APP" "artifacts/device/Payload/$(basename "$APP")"
+          (cd artifacts/device && zip -qry ../../GeoServer-SQL-Tool-ios-unsigned.ipa Payload)
+
+      - name: Upload unsigned iOS/iPadOS app
+        uses: actions/upload-artifact@v4
+        with:
+          name: geoserver-sql-tool-ios-ipados-unsigned
+          path: GeoServer-SQL-Tool-ios-unsigned.ipa
+          if-no-files-found: error

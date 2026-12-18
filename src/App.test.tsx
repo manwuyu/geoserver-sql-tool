@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   readFeatureType: vi.fn(),
   updateFeatureType: vi.fn(),
+  reloadGeoServer: vi.fn(),
+  listFeatureTypes: vi.fn(),
   save: vi.fn(),
   open: vi.fn(),
   readTextFile: vi.fn(),
@@ -15,6 +17,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./lib/workflow', () => ({
   readFeatureType: mocks.readFeatureType,
   updateFeatureType: mocks.updateFeatureType,
+  reloadGeoServer: mocks.reloadGeoServer,
+  listFeatureTypes: mocks.listFeatureTypes,
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mocks.save, open: mocks.open }))
 vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: mocks.readTextFile, writeTextFile: mocks.writeTextFile }))
@@ -29,9 +33,9 @@ const snapshot: WorkflowSnapshot = {
   featureTypeUrl: 'http://192.168.1.244:8090/geoserver/rest/workspaces/zhsw/datastores/zhsw_gis/featuretypes/zhsw_gate_station_mirror.json',
   backupPaths: { beforePath: 'a.before.json', afterPath: 'a.after.json', verifyPath: 'a.verify.json' },
   beforePath: 'C:/backups/a.before.json',
-  original: { featureType: { name: defaultProfile.featureType, metadata: { entry: [{ '@key': 'JDBC_VIRTUAL_TABLE', virtualTable: { name: defaultProfile.featureType, sql: 'select id from stations', parameter: [{ name: 'tenantId' }] } }] } } },
+  original: { featureType: { name: defaultProfile.featureType, srs: 'EPSG:4490', attributes: { attribute: [{ name: 'geo_location', binding: 'org.locationtech.jts.geom.Point' }] }, metadata: { entry: [{ '@key': 'JDBC_VIRTUAL_TABLE', virtualTable: { name: defaultProfile.featureType, sql: 'select id from stations', keyColumn: 'id', geometry: { name: 'geo_location', type: 'Point', srid: 4490 }, parameter: [{ name: 'tenantId' }] } }] } } },
   sql: 'select id from stations',
-  virtualTable: { name: defaultProfile.featureType, sql: 'select id from stations', parameter: [{ name: 'tenantId' }] },
+  virtualTable: { name: defaultProfile.featureType, sql: 'select id from stations', keyColumn: 'id', geometry: { name: 'geo_location', type: 'Point', srid: 4490 }, parameter: [{ name: 'tenantId' }] },
 }
 
 afterEach(cleanup)
@@ -40,7 +44,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.invoke.mockResolvedValue(null)
   mocks.readFeatureType.mockResolvedValue(snapshot)
-  mocks.updateFeatureType.mockResolvedValue({ verified: true, reconciledAfterUncertainPut: false, afterPath: 'C:/backups/a.after.json', verifyPath: 'C:/backups/a.verify.json', featureTypeUrl: snapshot.featureTypeUrl })
+mocks.updateFeatureType.mockResolvedValue({ verified: true, reconciledAfterUncertainPut: false, putStatus: 200, verifyStatus: 200, afterPath: 'C:/backups/a.after.json', verifyPath: 'C:/backups/a.verify.json', featureTypeUrl: snapshot.featureTypeUrl })
+  mocks.reloadGeoServer.mockResolvedValue(200)
+  mocks.listFeatureTypes.mockResolvedValue(['zhsw_gate_station_mirror', 'zhsw_water_mirror'])
 })
 
 describe('GeoServer SQL workbench', () => {
@@ -69,6 +75,20 @@ describe('GeoServer SQL workbench', () => {
     expect(screen.getByRole('button', { name: '读取完整配置并备份' })).toBeInTheDocument()
   })
 
+  it('refreshes the global layer list and selects a fuzzy matched Feature Type', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'session-password')
+    await user.click(screen.getByRole('button', { name: '刷新图层列表' }))
+    await waitFor(() => expect(mocks.listFeatureTypes).toHaveBeenCalledWith(defaultProfile, 'session-password'))
+    const featureType = screen.getByLabelText('Feature Type')
+    await user.clear(featureType)
+    await user.type(featureType, 'water')
+    expect(screen.getByRole('option', { name: 'zhsw_water_mirror' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'zhsw_water_mirror' }))
+    expect(featureType).toHaveValue('zhsw_water_mirror')
+  })
+
   it('requires review and target confirmation before PUT, then reports verification', async () => {
     const user = userEvent.setup()
     render(<App />)
@@ -84,11 +104,59 @@ describe('GeoServer SQL workbench', () => {
     await user.click(screen.getByRole('button', { name: '检查修改' }))
     await user.click(screen.getByRole('button', { name: 'PUT 完整配置' }))
     expect(screen.getByRole('dialog')).toHaveTextContent('测试环境')
+    expect(screen.getByLabelText('更新后刷新 GeoServer')).not.toBeChecked()
     expect(mocks.updateFeatureType).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '确认 PUT 并验证' }))
 
     await waitFor(() => expect(mocks.updateFeatureType).toHaveBeenCalledOnce())
-    expect(await screen.findByText(/服务器 SQL 已验证一致/)).toBeInTheDocument()
+    expect(await screen.findByRole('alert', { name: '配置更新结果' })).toHaveTextContent('成功')
+    expect(screen.getByRole('alert', { name: '配置更新结果' })).toHaveTextContent('keyColumn、geometry 和属性 binding 一致')
+  })
+
+  it('updates Feature Type metadata and optionally calls the GeoServer reload endpoint', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'session-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+    await screen.findByRole('textbox', { name: 'SQL 查询' })
+
+    expect(screen.getByLabelText('Feature Type')).toHaveAttribute('list')
+    expect(screen.getByLabelText('advertised 对外发布')).toBeChecked()
+    expect(screen.getByLabelText('keyColumn')).toHaveValue('id')
+    await user.selectOptions(screen.getByLabelText('geo_location 类型'), 'Point')
+    await user.clear(screen.getByLabelText('geo_location SRID'))
+    await user.type(screen.getByLabelText('geo_location SRID'), '4490')
+    fireEvent.change(screen.getByRole('textbox', { name: 'SQL 查询' }), { target: { value: 'select id from stations where id > 1' } })
+    await user.click(screen.getByRole('button', { name: '检查修改' }))
+    await user.click(screen.getByRole('button', { name: 'PUT 完整配置' }))
+    await user.click(screen.getByLabelText('更新后刷新 GeoServer'))
+    await user.click(screen.getByRole('button', { name: '确认 PUT 并验证' }))
+
+    await waitFor(() => expect(mocks.updateFeatureType).toHaveBeenCalledWith(
+      snapshot, 'select id from stations where id > 1', 'session-password', undefined, {
+        advertised: true, keyColumn: 'id', geometry: { name: 'geo_location', type: 'Point', srid: 4490 },
+        parameters: [{ name: 'tenantId' }],
+      },
+    ))
+    expect(mocks.reloadGeoServer).toHaveBeenCalledWith(expect.objectContaining({
+      ...defaultProfile, featureTypes: [defaultProfile.featureType],
+    }), 'session-password')
+    expect(await screen.findByRole('alert', { name: '配置更新结果' })).toHaveTextContent('GeoServer 刷新成功')
+  })
+
+  it('shows a prominent failure result when PUT verification fails', async () => {
+    mocks.updateFeatureType.mockRejectedValueOnce(new Error('重新读取验证失败：HTTP 503'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'session-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+    await screen.findByRole('textbox', { name: 'SQL 查询' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'SQL 查询' }), { target: { value: 'select id from stations where id > 1' } })
+    await user.click(screen.getByRole('button', { name: '检查修改' }))
+    await user.click(screen.getByRole('button', { name: 'PUT 完整配置' }))
+    await user.click(screen.getByRole('button', { name: '确认 PUT 并验证' }))
+    expect(await screen.findByRole('alert', { name: '配置更新结果' })).toHaveTextContent('失败')
+    expect(screen.getByRole('alert', { name: '配置更新结果' })).toHaveTextContent('HTTP 503')
   })
 
   it('allows an environment to be added and selected without persisting a password', async () => {
@@ -132,6 +200,70 @@ describe('GeoServer SQL workbench', () => {
     expect(screen.getByText('%tenantId%')).toBeInTheDocument()
   })
 
+  it('shows parameters.parameter with its default value and regexp validator', async () => {
+    const loaded = structuredClone(snapshot)
+    const table = loaded.virtualTable
+    delete table.parameter
+    table.parameters = {
+      parameter: [{ name: 'tenantId', defaultValue: '589fc491f6ec44d09d9c43851c416c8f', regexpValidator: '^[\\w\\d\\s]+$' }],
+    }
+    mocks.readFeatureType.mockResolvedValue(loaded)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'mock-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+
+    const parameter = await screen.findByText('%tenantId%')
+    expect(parameter).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'SQL 视图的参数' })).toBeInTheDocument()
+    expect(screen.getByLabelText('参数默认值 1')).toHaveValue('589fc491f6ec44d09d9c43851c416c8f')
+    expect(screen.getByLabelText('参数正则表达式 1')).toHaveValue('^[\\w\\d\\s]+$')
+  })
+
+  it('allows editing a SQL view parameter default and regexp before PUT', async () => {
+    const loaded = structuredClone(snapshot)
+    delete loaded.virtualTable.parameter
+    loaded.virtualTable.parameters = {
+      parameter: [{ name: 'tenantId', defaultValue: 'old-default', regexpValidator: '^old$', vendorSetting: 'keep' }],
+    }
+    mocks.readFeatureType.mockResolvedValue(loaded)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'session-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+
+    expect(await screen.findByLabelText('参数默认值 1')).toHaveValue('old-default')
+    expect(screen.getByLabelText('参数正则表达式 1')).toHaveValue('^old$')
+    await user.clear(screen.getByLabelText('参数默认值 1'))
+    await user.type(screen.getByLabelText('参数默认值 1'), '589fc491f6ec44d09d9c43851c416c8f')
+    await user.clear(screen.getByLabelText('参数正则表达式 1'))
+    fireEvent.change(screen.getByLabelText('参数正则表达式 1'), { target: { value: '^[\\w\\d\\s]+$' } })
+    await user.click(screen.getByRole('button', { name: '检查修改' }))
+    await user.click(screen.getByRole('button', { name: 'PUT 完整配置' }))
+    await user.click(screen.getByRole('button', { name: '确认 PUT 并验证' }))
+
+    await waitFor(() => expect(mocks.updateFeatureType).toHaveBeenCalledWith(
+      loaded, loaded.sql, 'session-password', undefined, expect.objectContaining({
+        parameters: [{ name: 'tenantId', defaultValue: '589fc491f6ec44d09d9c43851c416c8f', regexpValidator: '^[\\w\\d\\s]+$', vendorSetting: 'keep' }],
+      }),
+    ))
+  })
+
+  it('adds and removes SQL view parameters from the list', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('GeoServer 密码'), 'session-password')
+    await user.click(screen.getByRole('button', { name: '读取完整配置并备份' }))
+    await screen.findByRole('table', { name: 'SQL 视图参数列表' })
+    await user.click(screen.getByRole('button', { name: '添加参数' }))
+    expect(screen.getByLabelText('参数名称 2')).toBeInTheDocument()
+    await user.click(screen.getByLabelText('选择参数 tenantId'))
+    await user.click(screen.getByRole('button', { name: '删除所选' }))
+    await user.click(screen.getByLabelText('选择参数 1'))
+    await user.click(screen.getByRole('button', { name: '删除所选' }))
+    expect(screen.getByText(/还没有参数/)).toBeInTheDocument()
+  })
+
   it('clears the loaded snapshot when switching environments', async () => {
     const user = userEvent.setup()
     render(<App />)
@@ -141,5 +273,16 @@ describe('GeoServer SQL workbench', () => {
 
     await user.click(screen.getByRole('button', { name: '新增环境' }))
     expect(screen.queryByRole('textbox', { name: 'SQL 查询' })).not.toBeInTheDocument()
+  })
+
+  it('remembers a newly entered Feature Type for the next search', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const field = screen.getByLabelText('Feature Type')
+    await user.clear(field)
+    await user.type(field, 'zhsw_new_station')
+    await user.tab()
+    await waitFor(() => expect(localStorage.getItem('geoserver-sql-tool:profiles:v1')).toContain('zhsw_new_station'))
+    expect(document.querySelector('datalist option[value="zhsw_new_station"]')).not.toBeNull()
   })
 })

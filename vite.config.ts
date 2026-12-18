@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => ({
   clearScreen: false,
   server: { strictPort: true, port: 1420 },
   test: mode === 'test' ? {
+    include: ['src/**/*.test.{ts,tsx}'],
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     globals: true,

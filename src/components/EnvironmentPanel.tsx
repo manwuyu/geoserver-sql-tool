@@ -17,12 +17,19 @@ interface Props {
   onImportPlain(): void
   onExportEncrypted(): void
   onImportEncrypted(): void
+  onLoadFeatureTypes(): void
 }
 
 export default function EnvironmentPanel(props: Props) {
   const profile = props.profiles.find((item) => item.id === props.selectedId) ?? props.profiles[0]
   const [showPassword, setShowPassword] = useState(false)
+  const [featureTypeOpen, setFeatureTypeOpen] = useState(false)
   if (!profile) return null
+
+  const featureTypeQuery = profile.featureType.trim().toLocaleLowerCase()
+  const featureTypeOptions = (profile.featureTypes ?? [])
+    .filter((name) => name.toLocaleLowerCase().includes(featureTypeQuery))
+    .slice(0, 100)
 
   function update(key: keyof EnvironmentProfile, value: string) {
     props.onChange({ ...profile, [key]: value })
@@ -51,7 +58,7 @@ export default function EnvironmentPanel(props: Props) {
         <label className="field field-wide"><span>GeoServer 地址</span><input spellCheck={false} value={profile.baseUrl} onChange={(event) => update('baseUrl', event.target.value)} /></label>
         <label className="field"><span>工作区</span><input value={profile.workspace} onChange={(event) => update('workspace', event.target.value)} /></label>
         <label className="field"><span>数据存储</span><input value={profile.store} onChange={(event) => update('store', event.target.value)} /></label>
-        <label className="field field-wide"><span>Feature Type</span><input spellCheck={false} value={profile.featureType} onChange={(event) => update('featureType', event.target.value)} /></label>
+        <div className="field field-wide feature-type-field"><span>Feature Type</span><div className="feature-type-control"><div className="feature-type-combobox"><input aria-label="Feature Type" role="combobox" list={`feature-types-${profile.id}`} aria-expanded={featureTypeOpen} aria-controls={`feature-type-options-${profile.id}`} spellCheck={false} value={profile.featureType} onFocus={() => setFeatureTypeOpen(true)} onChange={(event) => { update('featureType', event.target.value); setFeatureTypeOpen(true) }} onBlur={() => { window.setTimeout(() => setFeatureTypeOpen(false), 120); const value = profile.featureType.trim(); if (value && !profile.featureTypes?.includes(value)) props.onChange({ ...profile, featureTypes: [...(profile.featureTypes ?? []), value] }) }} /><datalist id={`feature-types-${profile.id}`}>{[...new Set([profile.featureType, ...(profile.featureTypes ?? [])])].map((name) => <option key={name} value={name} />)}</datalist>{featureTypeOpen && featureTypeOptions.length > 0 && <div id={`feature-type-options-${profile.id}`} className="feature-type-options" role="listbox" aria-label="Feature Type 搜索结果">{featureTypeOptions.map((name) => <button type="button" role="option" aria-selected={name === profile.featureType} key={name} onMouseDown={(event) => event.preventDefault()} onClick={() => { props.onChange({ ...profile, featureType: name }); setFeatureTypeOpen(false) }}>{name}</button>)}</div>}</div><button className="button quiet feature-type-refresh" type="button" disabled={props.busy} onClick={props.onLoadFeatureTypes}>刷新图层列表</button></div></div>
         <label className="field"><span>用户名</span><input autoComplete="username" value={profile.username} onChange={(event) => update('username', event.target.value)} /></label>
         <label className="field"><span>GeoServer 密码</span><span className="password-control"><input aria-label="GeoServer 密码" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={props.password} onChange={(event) => props.onPassword(event.target.value)} /><button type="button" className="reveal-button" aria-label={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword(!showPassword)}>{showPassword ? '隐藏' : '显示'}</button></span></label>
       </div>

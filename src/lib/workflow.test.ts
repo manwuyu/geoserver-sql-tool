@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { defaultProfile } from './config'
 import type { GeoServerFeatureType, GeoServerRequest, GeoServerResponse, WorkflowPorts } from './model'
-import { readFeatureType, updateFeatureType } from './workflow'
+import { listFeatureTypes, readFeatureType, reloadGeoServer, updateFeatureType } from './workflow'
 
 function featureType(sql = 'select id, geom from stations'): GeoServerFeatureType {
   return {
@@ -31,6 +31,33 @@ function makePorts(responses: Array<{ status: number; body: string } | Error>) {
 }
 
 describe('safe GeoServer configuration workflow', () => {
+  it('loads global layers and returns names in the selected workspace', async () => {
+    const { ports, request } = makePorts([{
+      status: 200,
+      body: JSON.stringify({ layers: { layer: [
+        { name: 'zhsw:gate_station' },
+        { name: 'other:roads' },
+        { name: 'zhsw:water' },
+        { name: 'zhsw:gate_station' },
+      ] } }),
+    }])
+    const names = await listFeatureTypes(defaultProfile, 'session-password', ports)
+
+    expect(request).toHaveBeenCalledWith({
+      method: 'GET',
+      url: 'http://192.168.1.244:8090/geoserver/rest/layers.json',
+      username: 'vortex',
+      password: 'session-password',
+    })
+    expect(names).toEqual(['gate_station', 'water'])
+  })
+
+  it('reports malformed or failed global layer responses', async () => {
+    const failed = makePorts([{ status: 503, body: 'unavailable' }])
+    await expect(listFeatureTypes(defaultProfile, 'session-password', failed.ports)).rejects.toThrow(/HTTP 503/)
+    const malformed = makePorts([{ status: 200, body: JSON.stringify({ layers: {} }) }])
+    await expect(listFeatureTypes(defaultProfile, 'session-password', malformed.ports)).rejects.toThrow(/layers.layer/)
+  })
   it('GETs and backs up the full JSON before exposing the SQL View', async () => {
     const original = featureType()
     const { ports, request, writeBackup } = makePorts([{ status: 200, body: JSON.stringify(original) }])
@@ -66,8 +93,114 @@ describe('safe GeoServer configuration workflow', () => {
     expect(putBody.featureType.srs).toBe(original.featureType.srs)
     expect(putBody.layer).toEqual(original.layer)
     expect(putBody.featureType.metadata?.entry?.[0].virtualTable?.sql).toBe(changedSql)
+    expect(result.putStatus).toBe(200)
+    expect(result.verifyStatus).toBe(200)
     expect(writeBackup).toHaveBeenCalledWith(expect.stringMatching(/\.after\.json$/), putBody)
     expect(result.verified).toBe(true)
+  })
+
+  it('POSTs a renamed draft only after the final SQL is edited, then GETs the created resource', async () => {
+    const original = featureType('select id, geom from stations where tenant_id = %tenantId%')
+    original.featureType.name = 'new_view'
+    original.featureType.nativeName = 'new_view'
+    original.featureType.title = 'new_view'
+    original.featureType.metadata!.entry![0].virtualTable!.name = 'new_view'
+    const snapshot = {
+      profile: { ...defaultProfile, featureType: 'new_view' },
+      featureTypeUrl: 'http://192.168.1.244:8090/geoserver/rest/workspaces/zhsw/datastores/zhsw_gis/featuretypes/new_view.json',
+      backupPaths: { beforePath: 'new.before.json', afterPath: 'new.after.json', verifyPath: 'new.verify.json' },
+      beforePath: 'source.before.json', original, sql: 'select id, geom from stations',
+      virtualTable: original.featureType.metadata!.entry![0].virtualTable!, isNewFeatureType: true,
+    }
+    const { ports, request } = makePorts([
+      { status: 200, body: JSON.stringify({ featureTypes: { featureType: [{ name: 'source_view' }] } }) },
+      { status: 201, body: '' },
+      { status: 200, body: JSON.stringify(original) },
+    ])
+    const result = await updateFeatureType(snapshot, 'select id, geom from stations where tenant_id = %tenantId%', 'session-password', ports)
+    expect(request.mock.calls.map(([input]) => input.method)).toEqual(['GET', 'POST', 'GET'])
+    expect(request.mock.calls[0][0].url).toContain('/datastores/zhsw_gis/featuretypes.json')
+    expect(request.mock.calls[1][0].url).toBe(request.mock.calls[0][0].url)
+    expect(JSON.parse(request.mock.calls[1][0].body ?? '{}').featureType.name).toBe('new_view')
+    expect(result.method).toBe('POST')
+  })
+
+  it('PUTs keyColumn, geometry, advertised, and geometry binding from the fetched JSON, then verifies all of them', async () => {
+    const original = featureType()
+    const virtualTable = original.featureType.metadata?.entry?.[0].virtualTable
+    if (!virtualTable) throw new Error('test fixture is missing virtualTable')
+    virtualTable.keyColumn = 'old_id'
+    virtualTable.geometry = { name: 'location', type: 'Geometry', srid: 4490 }
+    original.featureType.advertised = true
+    original.featureType.attributes = { attribute: [
+      { name: 'id', binding: 'java.lang.Long' },
+      { name: 'geo_location', binding: 'org.locationtech.jts.geom.Geometry', minOccurs: 0 },
+      { name: 'create_time', binding: 'java.util.Date' },
+    ] }
+    const expected = structuredClone(original)
+    const options = { advertised: false, keyColumn: 'id', geometry: { name: 'geo_location', type: 'Point', srid: 4326 } }
+    const expectedTable = expected.featureType.metadata?.entry?.[0].virtualTable
+    if (!expectedTable) throw new Error('test fixture is missing virtualTable')
+    expectedTable.keyColumn = 'id'
+    expectedTable.geometry = options.geometry
+    expected.featureType.advertised = false
+    expected.featureType.attributes!.attribute = [
+      { name: 'id', binding: 'java.lang.Long' },
+      { name: 'geo_location', binding: 'org.locationtech.jts.geom.Point', minOccurs: 0 },
+      { name: 'create_time', binding: 'java.util.Date' },
+    ]
+    const { ports, request } = makePorts([
+      { status: 200, body: JSON.stringify(original) },
+      { status: 200, body: '' },
+      { status: 200, body: JSON.stringify(expected) },
+    ])
+    const snapshot = await readFeatureType(defaultProfile, 'session-password', ports)
+    await updateFeatureType(snapshot, snapshot.sql, 'session-password', ports, options)
+
+    const putBody = JSON.parse(request.mock.calls[1][0].body ?? '{}') as GeoServerFeatureType
+    expect(putBody).toEqual(expected)
+    expect(request.mock.calls.map(([input]) => input.method)).toEqual(['GET', 'PUT', 'GET'])
+  })
+
+  it('PUTs edited SQL view parameter defaults and regex, then verifies the returned parameter definition', async () => {
+    const original = featureType()
+    const table = original.featureType.metadata?.entry?.[0].virtualTable
+    if (!table) throw new Error('test fixture is missing virtualTable')
+    delete table.parameter
+    table.parameters = {
+      parameter: [{ name: 'tenantId', defaultValue: 'old', regexpValidator: '^old$' }],
+    }
+    const expected = structuredClone(original)
+    const expectedTable = expected.featureType.metadata?.entry?.[0].virtualTable
+    if (!expectedTable?.parameters) throw new Error('test fixture is missing parameters')
+    expectedTable.parameters.parameter = [{
+      name: 'tenantId', defaultValue: '589fc491f6ec44d09d9c43851c416c8f', regexpValidator: '^[\\w\\d\\s]+$',
+    }]
+    const options = { parameters: expectedTable.parameters.parameter as { name: string; defaultValue: string; regexpValidator: string }[] }
+    const { ports, request } = makePorts([
+      { status: 200, body: JSON.stringify(original) },
+      { status: 200, body: '' },
+      { status: 200, body: JSON.stringify(expected) },
+    ])
+    const snapshot = await readFeatureType(defaultProfile, 'session-password', ports)
+    const result = await updateFeatureType(snapshot, snapshot.sql, 'session-password', ports, options)
+
+    const putBody = JSON.parse(request.mock.calls[1][0].body ?? '{}') as GeoServerFeatureType
+    expect(putBody.featureType.metadata?.entry?.[0].virtualTable?.parameters).toEqual(expectedTable.parameters)
+    expect(result.verified).toBe(true)
+  })
+
+  it('reports success only when GET confirms the geometry binding', async () => {
+    const original = featureType()
+    const options = { keyColumn: 'id', geometry: { name: 'geo_location', type: 'Point', srid: 4326 } }
+    const { ports } = makePorts([
+      { status: 200, body: JSON.stringify(original) },
+      { status: 200, body: '' },
+      { status: 200, body: JSON.stringify(original) },
+    ])
+    const snapshot = await readFeatureType(defaultProfile, 'session-password', ports)
+
+    await expect(updateFeatureType(snapshot, snapshot.sql, 'session-password', ports, options)).rejects.toThrow(/SQL 或元数据与提交内容不一致/)
   })
 
   it('reconciles an uncertain PUT by GET and never repeats the write', async () => {
@@ -110,5 +243,22 @@ describe('safe GeoServer configuration workflow', () => {
 
     await expect(updateFeatureType(snapshot, 'select id from stations', 'session-password', ports)).rejects.toThrow(/未发送 PUT/)
     expect(request.mock.calls.map(([input]) => input.method)).toEqual(['GET'])
+  })
+
+  it('reloads GeoServer only when the explicit reload action is invoked', async () => {
+    const { ports, request } = makePorts([{ status: 200, body: '' }])
+    await reloadGeoServer(defaultProfile, 'session-password', ports)
+
+    expect(request).toHaveBeenCalledWith({
+      method: 'POST',
+      url: 'http://192.168.1.244:8090/geoserver/rest/reload',
+      username: 'vortex',
+      password: 'session-password',
+    })
+  })
+
+  it('reports a failed GeoServer reload with its HTTP status', async () => {
+    const { ports } = makePorts([{ status: 403, body: 'denied' }])
+    await expect(reloadGeoServer(defaultProfile, 'session-password', ports)).rejects.toThrow(/HTTP 403/)
   })
 })
