@@ -56,6 +56,7 @@ jobs:
   build-windows:
     name: Windows installer
     needs: validate
+    if: ${{ always() && needs.validate.result == 'success' }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -86,6 +87,7 @@ jobs:
   build-macos:
     name: macOS app and DMG
     needs: validate
+    if: ${{ always() && needs.validate.result == 'success' }}
     runs-on: macos-14
     steps:
       - name: Checkout
@@ -116,6 +118,7 @@ jobs:
   build-android:
     name: Android debug APK
     needs: validate
+    if: ${{ always() && needs.validate.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -133,11 +136,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android build tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:?GitHub runner did not set ANDROID_HOME}"
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - name: Setup Rust with Android target
         uses: dtolnay/rust-toolchain@stable

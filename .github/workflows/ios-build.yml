@@ -13,6 +13,7 @@ permissions:
 jobs:
   build-ios:
     name: iPhone and iPad app (unsigned)
+    if: ${{ always() }}
     runs-on: macos-15
     steps:
       - name: Checkout
